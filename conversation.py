@@ -5,6 +5,14 @@ from urllib.parse import urlsplit
 
 import discord
 
+from attachments import (
+    attachment_status_summary,
+    disabled_attachment_entries,
+    message_file_attachments,
+    read_message_attachments,
+    strip_attachments_from_payload,
+)
+
 
 def spoken_text(message):
     """Only conversational text can trigger a character's name, never media names."""
@@ -70,29 +78,34 @@ def message_images(message, label):
     return images[:8]
 
 
-async def resolved_reply(request, *, source=None):
-    reference = getattr(source if source is not None else request, 'reference', None)
-    if not (reference and reference.message_id and reference.channel_id == request.channel.id
+async def resolved_reply(request, *, source=None, reply_cache=None):
+    origin = source if source is not None else request
+    cache_key = getattr(origin, 'id', None)
+    if reply_cache is not None and cache_key is not None and cache_key in reply_cache:
+        return reply_cache[cache_key]
+    reference = getattr(origin, 'reference', None)
+    result = None
+    if (reference and reference.message_id and reference.channel_id == request.channel.id
             and reference.type == discord.MessageReferenceType.default):
-        return None
-    permissions = request.channel.permissions_for(request.author) if request.guild else None
-    if permissions is not None and not (permissions.view_channel and permissions.read_message_history):
-        return None
-    replied = reference.resolved
-    if not isinstance(replied, discord.Message):
-        try:
-            replied = await request.channel.fetch_message(reference.message_id)
-        except discord.HTTPException:
-            return None
-    if isinstance(replied, discord.Message) and replied.channel.id == request.channel.id:
-        return replied
-    return None
+        permissions = request.channel.permissions_for(request.author) if request.guild else None
+        if permissions is None or (permissions.view_channel and permissions.read_message_history):
+            replied = reference.resolved
+            if not isinstance(replied, discord.Message):
+                try:
+                    replied = await request.channel.fetch_message(reference.message_id)
+                except discord.HTTPException:
+                    replied = None
+            if isinstance(replied, discord.Message) and replied.channel.id == request.channel.id:
+                result = replied
+    if reply_cache is not None and cache_key is not None:
+        reply_cache[cache_key] = result
+    return result
 
 
-async def image_sources(bot, request):
+async def image_sources(bot, request, *, reply_cache=None):
     """Keep a reply's image source through this bot's conversation with its requester."""
     sources = [request]
-    replied = await resolved_reply(request)
+    replied = await resolved_reply(request, reply_cache=reply_cache)
     if replied is None:
         return sources
     sources.append(replied)
@@ -103,7 +116,7 @@ async def image_sources(bot, request):
     for _ in range(6):
         if replied.id <= cutoff or replied.author.id not in {request.author.id, bot.bot_id}:
             break
-        earlier = await resolved_reply(request, source=replied)
+        earlier = await resolved_reply(request, source=replied, reply_cache=reply_cache)
         if earlier is None or earlier.id in seen or earlier.id <= cutoff:
             break
         seen.add(earlier.id)
@@ -111,6 +124,33 @@ async def image_sources(bot, request):
         if message_images(earlier, 'Source'):
             break
         replied = earlier
+    return sources
+
+
+async def attachment_sources(bot, request, *, replied=None, reply_cache=None):
+    """Collect messages that may supply file attachments across the current message and reply chain."""
+    sources = [(request, 'Current message')]
+    if replied is None:
+        replied = await resolved_reply(request, reply_cache=reply_cache)
+    if replied is None:
+        return sources
+    sources.append((replied, 'Referenced message'))
+    if any(message_file_attachments(message) for message, _ in sources):
+        return sources
+    cutoff = bot.characters.history_after(request.author.id, request.channel.id)
+    seen = {message.id for message, _ in sources}
+    current = replied
+    for _ in range(6):
+        if current.id <= cutoff or current.author.id not in {request.author.id, bot.bot_id}:
+            break
+        earlier = await resolved_reply(request, source=current, reply_cache=reply_cache)
+        if earlier is None or earlier.id in seen or earlier.id <= cutoff:
+            break
+        seen.add(earlier.id)
+        sources.append((earlier, 'Earlier referenced message'))
+        if message_file_attachments(earlier):
+            break
+        current = earlier
     return sources
 
 
@@ -128,15 +168,16 @@ async def message_content(bot, request):
     for user in (getattr(request, 'mentions', []) or [])[:config.mention_context_max]:
         item = profile(user)
         profiles.setdefault(item['id'], item)
-    sources = await image_sources(bot, request)
+    reply_cache = {}
+    sources = await image_sources(bot, request, reply_cache=reply_cache)
     images = message_images(request, 'Current message')
+    replied = sources[1] if len(sources) > 1 else None
     reference = request.reference
     if (reference and reference.message_id and reference.channel_id == request.channel.id
             and reference.type == discord.MessageReferenceType.default):
         content['replying_to'] = {'message_id': str(reference.message_id), 'unavailable': True}
         permissions = request.channel.permissions_for(request.author) if request.guild else None
         if permissions is None or (permissions.view_channel and permissions.read_message_history):
-            replied = sources[1] if len(sources) > 1 else None
             if replied is not None:
                 item = profile(replied.author)
                 profiles.setdefault(item['id'], item)
@@ -148,6 +189,17 @@ async def message_content(bot, request):
                 images.extend(message_images(replied, 'Referenced message'))
     for source in sources[2:]:
         images.extend(message_images(source, 'Earlier referenced message'))
+    file_sources = await attachment_sources(bot, request, replied=replied, reply_cache=reply_cache)
+    if any(message_file_attachments(msg) for msg, _ in file_sources):
+        if config.attachments_enabled:
+            file_entries = await read_message_attachments(file_sources, bot_mode=config.bot_mode)
+        else:
+            file_entries = disabled_attachment_entries(file_sources)
+        if file_entries:
+            content['attachments'] = file_entries
+            content['attachment_status'] = attachment_status_summary(
+                file_entries, bot_mode=config.bot_mode, enabled=config.attachments_enabled
+            )
     if len(sources) > 2 and images:
         content['image_reference_context'] = [
             {'message_id': str(source.id), 'message': source.content[:4000]}
@@ -290,15 +342,34 @@ def conversation_people(content):
     return list(people.values())
 
 
-def text_only(messages, reason='Image input is unavailable. Do not claim to have inspected its contents.'):
+def _strip_text_attachments(text):
+    if not isinstance(text, str) or '"attachments"' not in text:
+        return text
+    try:
+        data, end = json.JSONDecoder().raw_decode(text)
+    except (TypeError, ValueError):
+        return text
+    updated, changed = strip_attachments_from_payload(data)
+    if not changed:
+        return text
+    return json.dumps(updated, ensure_ascii=False) + text[end:]
+
+
+def text_only(messages, reason='Image input is unavailable. Do not claim to have inspected its contents.', *, strip_attachments=True):
     result = []
     for message in messages:
         content = message.get('content')
         if isinstance(content, list):
             texts = [part.get('text', '') for part in content if part.get('type') == 'text']
+            if strip_attachments:
+                texts = [_strip_text_attachments(item) for item in texts]
             if any(part.get('type') == 'image_url' for part in content):
                 texts.append(reason)
             message = {**message, 'content': '\n'.join(texts)}
+        elif strip_attachments and isinstance(content, str):
+            stripped = _strip_text_attachments(content)
+            if stripped != content:
+                message = {**message, 'content': stripped}
         result.append(message)
     return result
 

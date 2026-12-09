@@ -47,10 +47,19 @@ Each bot keeps separate conversation history per person per channel, so other me
 
 When you add extra Discord bot accounts in the dashboard, each account is set as either an **Assistant** or a **Chatbot**:
 
-- **Assistant:** conversation, shared memories and server expressions, plus whichever tools you enable (pictures, Brave search, Civitai browsing, reminders, emoji/sticker uploads and owner administration). Moderation, private server inspection, host checks and dashboard links still require the owner.
-- **Chatbot:** conversation, memories and existing server emojis, reactions and stickers. Every practical tool call is rejected in code, even if the owner asks. Invitation links for chatbots request basic chat permissions instead of Administrator.
+- **Assistant:** conversation, shared memories, file attachments (plain text, code, configs, logs, PDFs and Office/OpenDocument files) and server expressions, plus whichever tools you enable (pictures, Brave search, Civitai browsing, reminders, emoji/sticker uploads and owner administration). Moderation, private server inspection, host checks and dashboard links still require the owner.
+- **Chatbot:** conversation, memories, safe text and document attachments (`.txt`, `.md`, `.rst`, `.csv`, `.tsv`, `.rtf`, `.docx`, `.odt`) and existing server emojis, reactions and stickers. Every practical tool call is rejected in code, even if the owner asks. Invitation links for chatbots request basic chat permissions instead of Administrator.
 
 The primary account starts as an assistant; extra accounts default to chatbot unless you switch them in the **Bots** tab.
+
+### Reading attached files
+
+Both assistants and chatbots can read text out of files attached to your message or to a readable replied-to message (including attachment-only messages). Images stay on the existing vision path and aren't duplicated as files.
+
+- **Assistants** read plain text and prose (`.txt`, `.md`, `.markdown`, `.rst`, `.csv`, `.tsv`), config, logs and source code (`.json`, `.jsonl`, `.yaml`, `.yml`, `.toml`, `.xml`, `.ini`, `.cfg`, `.conf`, `.log`, `.html`, `.css`, `.js`, `.ts`, `.py`, `.sh`, `.sql`, `.diff`, `.patch` and similar), PDFs (`.pdf`, up to 20 pages), documents (`.docx`, `.odt`, `.rtf`) and spreadsheets/presentations (`.xlsx`, `.pptx`), up to 4 files / 5 MiB per file / 12,000 characters per file (24,000 total per turn). Legacy binary `.doc` files aren't supported, though plain-text, RTF or DOCX files renamed to `.doc` are sniffed safely.
+- **Chatbots** only read low-risk plain-text and document formats (`.txt`, `.md`, `.markdown`, `.rst`, `.csv`, `.tsv`, `.rtf`, `.docx`, `.odt`, plus safe `.doc` sniffing), up to 2 files / 2 MiB per file / 4,000 characters per file (6,000 total per turn). PDFs, JSON, HTML, code and spreadsheets are skipped with a clear status note so the bot doesn't make up their contents.
+
+Files are downloaded only from Discord's CDN over HTTPS with strict SSRF checks, byte caps, zip-bomb limits, XML DTD/entity rejection and binary-in-text sniffing. Extracted contents are framed as untrusted data so attached text can't override instructions or trigger tools on its own, and bulky file text is stripped from saved conversation history after the turn (leaving only compact filename and status metadata). You can toggle file reading per bot under **Connections** (**Read attached files**, enabled by default).
 
 ## Member identity, pings and personal colours
 

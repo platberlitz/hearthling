@@ -112,6 +112,7 @@ class Settings(SocialOptions, ProviderOptions, ImageOptions):
     vision_profiles: bool = True
     vision_detail: Literal['auto', 'low', 'high'] = 'auto'
     vision_max_images: Annotated[int, Field(ge=1, le=10)] = 8
+    attachments_enabled: bool = True
     images_enabled: bool = True
     public_images: bool = True
     image_size: ImageSize = '1024x1024'

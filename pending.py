@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import discord
 from openai import APIError
 
+from conversation import text_only
+
 
 QUEUED_NOTICE = 'I have saved your request and will finish it when I can. You do not need to ask again.'
 
@@ -217,7 +219,10 @@ class RequestQueue:
                     state = 'complete' if delivered else 'pending' if delivered is False else 'uncertain'
                     if state == 'complete':
                         previous = self.db.execute('SELECT messages FROM turns WHERE request_id=?', (item['request_id'],)).fetchone()
-                        messages = json.loads(previous[0]) + [turn[-1]] if previous else turn
+                        messages = text_only(
+                            json.loads(previous[0]) + [turn[-1]] if previous else turn,
+                            'Earlier images are not reloaded in this history.',
+                        )
                         self.db.execute('''INSERT INTO turns (request_id,channel_id,author_id,messages,state) VALUES (?,?,?,?,'complete')
                             ON CONFLICT(request_id) DO UPDATE SET messages=excluded.messages,state='complete' ''',
                             (item['request_id'], item['channel_id'], item['user_id'], self.bot.features.redact(json.dumps(messages))))
